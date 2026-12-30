@@ -2,7 +2,7 @@
 
 Verify AI evidence bundles in CI and surface the result directly on pull requests.
 
-Use this action when your workflow already produces Assay proof packs and you want GitHub to verify them automatically. It checks pack integrity and behavioral claims, then posts the verdict where reviewers see it.
+Use this action when your workflow already produces Assay proof packs and you want GitHub to verify them automatically. It checks pack integrity and reports the configured CLI's claim decision to reviewers. The default 1.x verifier reads the signer's recorded verdict.
 
 ## Where this fits
 
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: pip install assay-ai
+        run: pip install "assay-ai<2"
 
       - name: Run with receipts
         run: assay run -c receipt_completeness -c guardian_enforcement -- python my_agent.py
@@ -107,7 +107,7 @@ These outputs are always populated. In normal proof-pack mode the replay surface
 | `verification-mode` | `proof_pack` | Select `proof_pack` or `rce_replay` |
 | `replay-output-dir` | `replay_results` | Relative directory created inside each replay root for replay sidecars |
 | `require-pack` | `true` | Fail if PR has file changes but no Proof Pack (set `false` for docs-only repos) |
-| `require-claim-pass` | `true` | Fail if any claim check is not PASS |
+| `require-claim-pass` | `true` | Fail if any claim check is not PASS. With Assay 1.x this is the signer's verdict. With 2.x claims are re-checked, so `lock-file` is required. |
 | `lock-file` | | Path to `assay.lock` for pinned verification semantics |
 | `comment-on-pr` | `true` | Post a summary comment on the pull request |
 | `upload-artifact` | `true` | Upload pack as a workflow artifact |
@@ -115,8 +115,20 @@ These outputs are always populated. In normal proof-pack mode the replay surface
 | `trust-policy-dir` | | Directory containing `signers.yaml` and `acceptance.yaml` |
 | `enforce-trust` | `false` | When `true`, fail the step if trust acceptance is `reject` for the given target. Requires clean policy load. |
 | `jurisdiction-receipt-path` | | Optional path or glob for Guardian jurisdiction receipt JSON files to validate as an explicit CI check |
-| `assay-version` | latest | Specific `assay-ai` version to install |
+| `assay-version` | latest 1.x | Specific `assay-ai` version to install |
 | `python-version` | `3.11` | Python version to use |
+
+### Migrating a proof-pack workflow to Assay 2
+
+After the 2.x CLI is published, set `assay-version` to a reviewed 2.x release,
+set `lock-file` to a reviewed lock compatible with that release, and keep
+`require-claim-pass: true`. Check both a known good pack and a case with
+missing required evidence before promoting the workflow. A missing input must
+block the strict gate. A 1.x lock can have an exclusive upper bound of 2.0.0.
+Retain it for historical builds and review any replacement explicitly.
+
+Workflows pinned to an older Action revision may still install the latest
+CLI. Pin their 1.x CLI version before the 2.x rollout or update the Action.
 
 ## Guardian jurisdiction receipts
 
@@ -218,7 +230,7 @@ the signed proof-pack bytes, declared claims, and pinned signer policy.
 | `replay-roots-matched` | Number of replay roots matched during discovery |
 | `replay-results-json` | Compact JSON array of per-root replay results |
 | `trust-verdict` | Public trust verdict: `PASS`, `UNTRUSTED`, or `NOT_EVALUATED` |
-| `overall-verdict` | Public aggregate verdict: `PASS`, `HONEST_FAIL`, `TAMPERED`, `UNTRUSTED`, or `REPLAY_DIVERGED` |
+| `overall-verdict` | Public aggregate verdict: `PASS`, `INSUFFICIENT_EVIDENCE`, `HONEST_FAIL`, `TAMPERED`, `UNTRUSTED`, or `REPLAY_DIVERGED` |
 | `verify-report-json` | Compact JSON array of per-pack public verify report rows |
 | `summary` | Markdown summary of results |
 
