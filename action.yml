@@ -598,7 +598,7 @@ runs:
           EXIT_CODE=$?
 
           # Capture the public verify_report contract when supported by the
-          # installed assay-ai version. Fall back to the pack's in-band report.
+          # installed assay-ai version. A required claim needs a CLI verdict.
           VERIFY_JSON_CMD="assay verify-pack $PACK_DIR --json"
           if [ "$INPUT_REQUIRE_CLAIM_PASS" = "true" ]; then
             VERIFY_JSON_CMD="$VERIFY_JSON_CMD --require-claim-pass"
@@ -632,11 +632,10 @@ runs:
 
           # Parse verify_report.json for structured data
           # Fields from VerifyResult.to_dict(): passed (bool), receipt_count (int),
-          # errors, warnings, head_hash. Claims are in claim_verification.passed.
+          # errors, warnings, head_hash. Claim results come from the CLI below.
           REPORT="$PACK_DIR/verify_report.json"
           if [ -f "$REPORT" ]; then
             INTEGRITY=$(python3 -c "import json; d=json.load(open('$REPORT')); print('PASS' if d.get('integrity_verdict') == 'PASS' or d.get('passed', False) else 'FAIL')" 2>/dev/null || echo "UNKNOWN")
-            CLAIM_CHECK=$(python3 -c "import json; d=json.load(open('$REPORT')); cv=d.get('claim_verdict'); legacy=d.get('claim_verification'); print('PASS' if cv == 'PASS' else ('FAIL' if cv == 'HONEST_FAIL' else ('N/A' if legacy is None else ('PASS' if legacy.get('passed', False) else 'FAIL'))))" 2>/dev/null || echo "N/A")
             RECEIPT_COUNT=$(python3 -c "import json; d=json.load(open('$REPORT')); print(d.get('receipt_count', '?'))" 2>/dev/null || echo "?")
           else
             INTEGRITY="UNKNOWN"
@@ -658,7 +657,7 @@ runs:
 
           REPORT_PACK_ROOT=$(echo "$VERIFY_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('pack_root_sha256',''))" 2>/dev/null || echo "")
           REPORT_INTEGRITY_VERDICT=$(echo "$VERIFY_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('integrity_verdict',''))" 2>/dev/null || echo "")
-          REPORT_CLAIM_VERDICT=$(echo "$VERIFY_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('claim_verdict',''))" 2>/dev/null || echo "")
+          REPORT_CLAIM_VERDICT=$(echo "$VERIFY_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('claim_verdict', {'PASS':'PASS','FAIL':'HONEST_FAIL'}.get(d.get('claim_check'),'')))" 2>/dev/null || echo "")
           REPORT_REPLAY_VERDICT=$(echo "$VERIFY_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('replay_verdict','NOT_RUN'))" 2>/dev/null || echo "NOT_RUN")
           REPORT_TRUST_VERDICT=$(echo "$VERIFY_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('trust_verdict','NOT_EVALUATED'))" 2>/dev/null || echo "NOT_EVALUATED")
           REPORT_OVERALL_VERDICT=$(echo "$VERIFY_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('overall_verdict',''))" 2>/dev/null || echo "")
@@ -673,23 +672,17 @@ runs:
             PASS) INTEGRITY="PASS" ;;
             TAMPERED) INTEGRITY="FAIL" ;;
           esac
-          # The pack's own report holds the signer's verdict. When this verifier
-          # returned one, show that instead, so the summary, the outputs and the
-          # exit code agree.
+          # Use only the running verifier's result. Never fill a missing claim
+          # channel with the signer's embedded report.
           case "$REPORT_CLAIM_VERDICT" in
             PASS) CLAIM_CHECK="PASS" ;;
             HONEST_FAIL) CLAIM_CHECK="FAIL" ;;
-            NOT_EVALUATED) CLAIM_CHECK="N/A" ;;
-          esac
-          if [ -z "$REPORT_CLAIM_VERDICT" ]; then
-            if [ "$CLAIM_CHECK" = "PASS" ]; then
-              REPORT_CLAIM_VERDICT="PASS"
-            elif [ "$CLAIM_CHECK" = "FAIL" ]; then
-              REPORT_CLAIM_VERDICT="HONEST_FAIL"
-            else
+            *)
+              CLAIM_CHECK="N/A"
               REPORT_CLAIM_VERDICT="NOT_EVALUATED"
-            fi
-          fi
+              CLAIMS_UNRESOLVED=1
+              ;;
+          esac
           if [ -z "$REPORT_OVERALL_VERDICT" ]; then
             if [ "$REPORT_INTEGRITY_VERDICT" = "TAMPERED" ]; then
               REPORT_OVERALL_VERDICT="TAMPERED"
@@ -701,6 +694,19 @@ runs:
               REPORT_OVERALL_VERDICT="HONEST_FAIL"
             else
               REPORT_OVERALL_VERDICT="PASS"
+            fi
+          fi
+
+          # An overall PASS alone can mean integrity only. Check the required
+          # claim independently, even if the CLI exited successfully.
+          if [ "$INPUT_REQUIRE_CLAIM_PASS" = "true" ] && [ "$CLAIM_CHECK" != "PASS" ]; then
+            if [ "$WORST_EXIT" -eq 0 ]; then WORST_EXIT=1; fi
+            if [ "$REPORT_OVERALL_VERDICT" = "PASS" ]; then
+              if [ "$CLAIM_CHECK" = "FAIL" ]; then
+                REPORT_OVERALL_VERDICT="HONEST_FAIL"
+              else
+                REPORT_OVERALL_VERDICT="INSUFFICIENT_EVIDENCE"
+              fi
             fi
           fi
 
@@ -815,6 +821,10 @@ runs:
         fi
         if [ $WORST_EXIT -eq 0 ] && [ "$OVERALL_VERDICT_ALL" = "INSUFFICIENT_EVIDENCE" ]; then
           FULL_SUMMARY="${FULL_SUMMARY}**Result: INSUFFICIENT EVIDENCE** (advisory)\n\n"
+        elif [ $WORST_EXIT -eq 0 ] && [ "$CLAIM_VERDICT_ALL" = "NOT_EVALUATED" ]; then
+          FULL_SUMMARY="${FULL_SUMMARY}**Result: INTACT, CLAIMS NOT EVALUATED** (advisory)\n\n"
+        elif [ $WORST_EXIT -eq 0 ] && [ "$CLAIM_VERDICT_ALL" = "HONEST_FAIL" ]; then
+          FULL_SUMMARY="${FULL_SUMMARY}**Result: CLAIM FAIL** (advisory)\n\n"
         elif [ $WORST_EXIT -eq 0 ]; then
           if [ $HAS_SHADOW_MODE -eq 1 ]; then
             FULL_SUMMARY="${FULL_SUMMARY}**Result: SHADOW MODE -- not enforced**\n\n"
@@ -832,7 +842,7 @@ runs:
         FULL_SUMMARY="${FULL_SUMMARY}| Pack | Integrity | Claims | Receipts | Mode |\n"
         FULL_SUMMARY="${FULL_SUMMARY}|------|-----------|--------|----------|------|\n"
         FULL_SUMMARY="${FULL_SUMMARY}${SUMMARY}\n"
-        FULL_SUMMARY="${FULL_SUMMARY}> Exit code: \`${WORST_EXIT}\` (\`0\` = all pass, \`1\` = claim fail or insufficient evidence, \`2\` = integrity fail)\n"
+        FULL_SUMMARY="${FULL_SUMMARY}> Exit code: \`${WORST_EXIT}\` (\`0\` = enabled gates passed, \`1\` = claim fail or insufficient evidence, \`2\` = integrity fail)\n"
         FULL_SUMMARY="${FULL_SUMMARY}>\n"
         FULL_SUMMARY="${FULL_SUMMARY}> Verified by [assay-ai](https://pypi.org/project/assay-ai/) $(assay version 2>/dev/null | head -1 || echo '')\n"
 

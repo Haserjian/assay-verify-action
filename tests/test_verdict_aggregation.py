@@ -34,7 +34,7 @@ def _verify_script() -> str:
     return textwrap.dedent(step.split("run: |\n", 1)[1])
 
 
-def _run(tmp_path, *verdicts, signer="PASS"):
+def _run(tmp_path, *verdicts, signer="PASS", report=None, required=True):
     """One pack per overall verdict. Every pack's own report claims `signer`."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -48,6 +48,8 @@ def _run(tmp_path, *verdicts, signer="PASS"):
             "claim_verdict": CLAIM.get(verdict, "NOT_EVALUATED"),
             "overall_verdict": verdict,
         }
+        if report is not None:
+            answer = report
         (pack / "stub.json").write_text(
             json.dumps({"exit": EXIT.get(verdict, 1), "json": answer})
         )
@@ -64,7 +66,7 @@ def _run(tmp_path, *verdicts, signer="PASS"):
         "GITHUB_STEP_SUMMARY": str(summary),
         "ACTION_PATH": str(ACTION),
         "INPUT_PACK_PATH": "proof_pack_*/",
-        "INPUT_REQUIRE_CLAIM_PASS": "true",
+        "INPUT_REQUIRE_CLAIM_PASS": "true" if required else "false",
         "INPUT_REQUIRE_PACK": "true",
         "INPUT_VERIFICATION_MODE": "proof_pack",
     }
@@ -128,3 +130,30 @@ def test_unresolved_required_gate_blocks_even_on_zero_exit(tmp_path, monkeypatch
     assert outputs["overall_verdict"] == "INSUFFICIENT_EVIDENCE"
     assert outputs["claims"] == "N/A"
     assert "INSUFFICIENT EVIDENCE" in summary
+
+@pytest.mark.parametrize("claim", ["NOT_EVALUATED", "FUTURE", None])
+def test_required_claim_needs_an_explicit_verifier_result(tmp_path, claim):
+    report = {"overall_verdict": "PASS", "integrity_verdict": "PASS"}
+    if claim is not None:
+        report["claim_verdict"] = claim
+    code, outputs, summary = _run(tmp_path, "PASS", report=report)
+    assert (code, outputs["overall_verdict"]) == (1, "INSUFFICIENT_EVIDENCE")
+    assert outputs["claim_verdict"] == "NOT_EVALUATED"
+    assert "| PASS | N/A |" in summary
+
+
+def test_advisory_integrity_pass_does_not_imply_claim_pass(tmp_path):
+    report = {"overall_verdict": "PASS", "integrity_verdict": "PASS",
+              "claim_verdict": "NOT_EVALUATED"}
+    code, outputs, summary = _run(tmp_path, "PASS", report=report, required=False)
+    assert code == 0
+    assert outputs["claims"] == "N/A"
+    assert "INTACT, CLAIMS NOT EVALUATED" in summary
+
+
+def test_explicit_failed_claim_wins_over_zero_exit(tmp_path):
+    report = {"overall_verdict": "PASS", "integrity_verdict": "PASS",
+              "claim_verdict": "HONEST_FAIL"}
+    code, outputs, summary = _run(tmp_path, "PASS", report=report)
+    assert (code, outputs["overall_verdict"]) == (1, "HONEST_FAIL")
+    assert "CLAIM FAIL" in summary

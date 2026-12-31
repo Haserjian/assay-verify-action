@@ -29,7 +29,7 @@ On every PR, you get a comment like:
 |------|-----------|--------|----------|------|
 | `proof_pack_abc123` | PASS | PASS | 12 | shadow (not enforced) |
 
-> Exit code: `0` (`0` = all pass, `1` = claim fail, `2` = integrity fail)
+> Exit code: `0` (`0` = enabled gates passed, `1` = claim fail or insufficient evidence, `2` = integrity fail)
 
 ## Quick start
 
@@ -219,7 +219,7 @@ the signed proof-pack bytes, declared claims, and pinned signer policy.
 |--------|-------------|
 | `integrity` | `PASS` or `FAIL` |
 | `claims` | `PASS`, `FAIL`, or `N/A` |
-| `exit-code` | `0` (all pass), `1` (claim fail), `2` (integrity fail) |
+| `exit-code` | `0` (enabled gates passed), `1` (claim fail or insufficient evidence), `2` (integrity fail) |
 | `pack-count` | Number of packs verified |
 | `pack-root-sha256` | Comma-separated `pack_root_sha256` values for verified packs |
 | `integrity-verdict` | Public integrity verdict: `PASS` or `TAMPERED` |
@@ -270,11 +270,14 @@ report and pack manifest are the proof-bearing artifacts.
 
 | Code | Meaning | Is this a bug? |
 |------|---------|----------------|
-| **0** | Integrity PASS and claims PASS | No. Everything checks out. |
-| **1** | Integrity PASS, claims FAIL | **No.** The evidence is genuine, but the system didn't meet behavioral requirements. This is an honest failure report. |
-| **2** | Integrity FAIL | **Yes.** Evidence is tampered, corrupted, or structurally invalid. Investigate. |
+| **0** | Enabled gates passed | Check the claim channel before relying on an advisory result. |
+| **1** | Claim failure, insufficient evidence or an enforced policy rejection | Inspect the individual verdicts. |
+| **2** | Integrity or configuration failure | Investigate before relying on the pack. |
 
-Exit 1 is not a failure of the tool. It means the AI system produced genuine evidence that it didn't do what was claimed. That's Assay working correctly.
+A required claim needs an explicit result from the installed verifier. An
+absent, unknown or unevaluated claim blocks that gate even when the overall
+integrity check succeeded. A missing observation alone does not establish a
+defect in the system under review.
 
 ## Lock-enforced verification
 
